@@ -1,0 +1,669 @@
+{
+  "name": "GrowthOS – B2B Prospect Intelligence",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "6d25f754-66ba-45b4-81ae-53097f89fba4",
+      "name": "Run GrowthOS",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===================== GROWTHOS CONFIG — the one node you normally edit =====================\n// Everything below is plain JavaScript data. Scoring rules, thresholds and keyword lists live here.\nconst config = {\n  spreadsheet_id: 'PASTE_YOUR_SPREADSHEET_ID_HERE',   // <<< ENTER YOUR SPREADSHEET ID HERE: the long ID between /d/ and /edit in the Google Sheets URL\n  sheets: { prospects: 'Imase', queue: 'Research Queue', outreach: 'Outreach Review' },\n\n  ollama: { url: 'http://127.0.0.1:11434/api/generate', model: 'qwen3.5:9b',\n            temperature: 0.2, num_ctx: 8192, num_predict: 3000, timeout_ms: 300000 },\n\n  run: {\n    max_prospects: 0,          // 0 = all rows. Set to 1 to test a single prospect.\n    research_enabled: true,    // public web search before Qwen analysis (search-result snippets only).\n    reprocess_existing: false  // false = skip companies already present in Research Queue / Outreach Review.\n  },\n\n  // EDIT: what you sell. Qwen uses this to judge problem/service alignment and to write the pitch.\n  offer: {\n    description: 'AI-assisted prospect intelligence, lead qualification and personalised outreach automation for B2B sales and marketing teams.',\n    sender_name: '[Your Name]'\n  },\n\n  // EDIT: your Ideal Customer Profile. Matching is case-insensitive, whole-word.\n  icp: {\n    target_industries:   ['saas','software','it services','information technology','technology','fintech','e-commerce','ecommerce','digital agency','marketing agency','professional services','logistics','cloud'],\n    adjacent_industries: ['manufacturing','healthcare','education','retail','financial services','telecom','media','consulting'],\n    employee_ideal:      [50, 1000],     // full points\n    employee_acceptable: [10, 5000],     // half points\n    target_countries:    ['united states','usa','us','united kingdom','uk','canada','australia','germany','netherlands','ireland'],\n    adjacent_countries:  ['france','sweden','denmark','norway','finland','singapore','new zealand','uae','united arab emirates','spain','italy'],\n    senior_titles:       ['ceo','cto','cfo','coo','cmo','cro','chief','founder','co-founder','owner','president','vp','vice president','head of','director','managing director','partner'],\n    influencer_titles:   ['manager','lead','senior','principal'],\n    relevant_functions:  ['marketing','growth','sales','revenue','commercial','business development','demand','operations','digital','technology','product','innovation','ceo','founder','owner','managing director','president','coo','cmo','cro','cto']\n  },\n\n  // Points per criterion. Evidence multipliers: confirmed = full, inferred = partial, unknown = zero.\n  weights: {\n    icp:  { industry: 25, employee_range: 20, geography: 10, decision_maker: 10, problem_alignment: 20, buying_trigger: 15 },\n    bant: { budget: 25, authority: 25, need: 25, timeline: 25 },\n    overall: { icp: 0.70, bant: 0.30 },\n    tiers: { p1: 80, p2: 60 }\n  },\n  multipliers: { confirmed: 1, inferred: 0.5, unknown: 0 },\n\n  routing: {\n    min_icp_for_outreach: 70,                       // Outreach Review gate 1: ICP >= 70\n    min_overall_for_outreach: 60,                   // Outreach Review gate 2: overall priority >= 60\n    synthetic_to_queue: true,                       // synthetic records never go to Outreach Review\n    require_research_for_outreach: true,            // gate 3: research must succeed AND yield search-result evidence\n    strict_headers: true,                           // stop BEFORE any Qwen work if a sheet header is not recognised\n    optional_blank_headers: [],                     // headers you own (e.g. 'My Notes') that may stay blank\n    essential_fields: ['company_name','industry','employee_count','country','decision_maker'],\n    synthetic_regex: 'synthetic|fictional|fictitious|dummy|mock|placeholder|fake|sample|\\\\btest\\\\b'\n  },\n\n  // If a sheet header is not auto-recognised, map it here: { \"My Header Text\": \"internal_field_name\" }\n  header_overrides: {},\n\n  // Output field -> accepted header spellings (case/underscore/space-insensitive). Used for BOTH output sheets.\n  field_aliases: {\n    prospect_key: ['prospect_key','prospect_id','key'], rank: ['rank','batch_rank','priority_rank'], priority_tier: ['priority_tier','tier','priority','priority_level'],\n    overall_priority_score: ['overall_priority_score','overall_score','priority_score','total_score','score'], icp_fit_score: ['icp_fit_score','icp_score','icp_fit','fit_score'],\n    bant_readiness_score: ['bant_readiness_score','bant_score','bant','readiness_score'], fit_intent_quadrant: ['fit_intent_quadrant','fit_vs_intent','quadrant'],\n    icp_breakdown: ['icp_breakdown','icp_details','icp_score_breakdown'], bant_breakdown: ['bant_breakdown','bant_details','bant_score_breakdown'], bant_summary: ['bant_summary','bant_status','bant_overview'],\n    budget_status: ['budget_status','bant_budget_status','bant_budget','budget'], budget_evidence: ['budget_evidence','bant_budget_evidence','budget_notes','budget_basis'],\n    authority_status: ['authority_status','bant_authority_status','bant_authority','authority'], authority_evidence: ['authority_evidence','bant_authority_evidence','authority_notes','authority_basis'],\n    need_status: ['need_status','bant_need_status','bant_need','need'], need_evidence: ['need_evidence','bant_need_evidence','need_notes','need_basis'],\n    timeline_status: ['timeline_status','bant_timeline_status','bant_timeline','timeline'], timeline_evidence: ['timeline_evidence','bant_timeline_evidence','timeline_notes','timeline_basis'],\n    recommended_contact_timing: ['recommended_contact_timing','contact_timing','best_time_to_contact','recommended_timing','outreach_timing'],\n    company_name: ['company_name','company','prospect','prospect_name','account','account_name'], industry: ['industry','sector'],\n    employee_count: ['employee_count','employees','company_size','headcount'], country: ['country','geography'], decision_maker: ['decision_maker','contact','decision_maker_title'],\n    observed_fact: ['observed_fact','observed_facts'], pain_hypothesis: ['pain_hypothesis','supplied_pain_hypothesis'], buying_trigger: ['buying_trigger','trigger'], source_status: ['source_status'],\n    company_overview:['company_overview','overview','summary','company_summary'], pain_points: ['pain_points','customer_pain_points','pains'], ai_pain_hypotheses: ['pain_hypotheses','ai_pain_hypotheses'],\n    buying_signals: ['buying_signals','positive_signals'], negative_signals: ['negative_signals','red_flags'], potential_solutions: ['potential_solutions','solutions'],\n    recommended_solution: ['recommended_solution','proposed_solution','solution','solution_recommendation'], \n    value_hypothesis: \n  ['value_hypothesis','value_proposition'], pitch_angle: ['pitch_angle','suggested_pitch_angle','angle'],\n    missing_information: ['missing_information','missing_info','gaps'], unknown_information: ['unknown_information','unknowns','unknown_info','unanswered_questions'],\n    research_actions: ['research_actions','research_next_steps','research_tasks','actions_to_research'],\n    reasons_to_pursue: ['reasons_to_pursue','why_pursue','pros'], reasons_to_avoid: ['reasons_to_avoid','why_avoid','cons'], recommended_next_action: ['recommended_next_action','next_action'],\n    supplied_facts: ['supplied_facts'], search_result_evidence: ['search_result_evidence','verified_facts','verified_evidence','search_evidence'], hypotheses: ['hypotheses'], contradictions: ['contradictions','conflicts'],\n    evidence: ['evidence','evidence_summary','supporting_evidence'], research_sources: ['research_sources','evidence_sources','source_urls','sources','source_url'], source_count: ['source_count','sources_count','number_of_sources'],\n    research_excerpts: ['research_excerpts','research_notes','research_summary','excerpts','search_excerpts'], research_status: ['research_status'], evidence_confidence: ['evidence_confidence','confidence','evidence_strength'],\n    queue_reason: ['queue_reason','reason','reason_for_queue','why_in_queue','reason_queued'], next_step: ['next_step','next_steps','required_next_step','what_needs_to_happen'],\n    email_subject: ['email_subject','subject','subject_line'], email_draft: ['email_draft','draft','outreach_draft','email_body','personalised_email','personalized_email'],\n    outreach_allowed: ['outreach_allowed'], human_approval_status: ['human_approval_status','approval_status','human_approval','approval'],\n    review_status: ['review_status'], review_eligible: ['review_eligible','eligible_for_review','human_review_eligible'],\n    human_review_notes: ['human_review_notes','review_notes','flags','notes'], analysis_status: ['analysis_status','ai_status'],\n    source_row: ['source_row','imase_row'], run_id: ['run_id'], processed_at: ['processed_at','date_processed','timestamp','created_at']\n  }\n};\nif (!config.spreadsheet_id || /^PASTE_/.test(config.spreadsheet_id)) throw new Error('GrowthOS: open the \"Config\" node and replace PASTE_YOUR_SPREADSHEET_ID_HERE with your spreadsheet ID (the long ID between /d/ and /edit in the Google Sheets URL).');\nreturn [{ json: { config, run_id: 'run_' + new Date().toISOString().replace(/[-:T.Z]/g,'').slice(0,14) } }];\n"
+      },
+      "id": "93706f22-e335-4300-96cc-1531ef767bee",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        240
+      ],
+      "notesInFlow": true,
+      "notes": "⚠ ENTER YOUR SPREADSHEET ID: replace PASTE_YOUR_SPREADSHEET_ID_HERE (spreadsheet_id). Also edit ICP lists + offer. Switches: research_enabled, max_prospects."
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.config.spreadsheet_id + '/values/' + encodeURIComponent(\"'\" + $('Config').first().json.config.sheets.queue.replace(/'/g, \"''\") + \"'!A:ZZ\") }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "majorDimension",
+              "value": "ROWS"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8165eeea-7d8a-4ad1-8a71-fc31c0098e04",
+      "name": "Sheets API: Research Queue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        240
+      ],
+      "notesInFlow": true,
+      "notes": "⚠ SELECT YOUR EXISTING \"Google Sheets OAuth2\" CREDENTIAL HERE (1 of 5)"
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.config.spreadsheet_id + '/values/' + encodeURIComponent(\"'\" + $('Config').first().json.config.sheets.outreach.replace(/'/g, \"''\") + \"'!A:ZZ\") }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "majorDimension",
+              "value": "ROWS"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "83879b0a-233f-4135-a75d-7f91b36c34fa",
+      "name": "Sheets API: Outreach Review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        656,
+        240
+      ],
+      "notesInFlow": true,
+      "notes": "⚠ SELECT YOUR EXISTING \"Google Sheets OAuth2\" CREDENTIAL HERE (2 of 5)"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.config.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config').first().json.config.sheets.prospects }}"
+        },
+        "options": {}
+      },
+      "id": "56765418-bf6f-4a0b-8b97-eb8a39bef523",
+      "name": "Read Imase",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        240
+      ],
+      "notesInFlow": true,
+      "notes": "⚠ SELECT YOUR EXISTING \"Google Sheets OAuth2\" CREDENTIAL HERE (3 of 5)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const C = $('Config').first().json; const cfg = C.config; const runId = C.run_id;\nconst nk  = s => String(s ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');\nconst txt = v => (v === null || v === undefined) ? '' : String(v).trim();\nconst COMPANY_KEYS = ['company_name','company','prospect','prospect_name','account','account_name'];\n\nfunction sheetInfo(resp) {\n  const v = (resp && Array.isArray(resp.values)) ? resp.values : [];\n  const headers = (v[0] || []).map(String);\n  const idx = headers.findIndex(h => COMPANY_KEYS.includes(nk(h)));\n  const names = new Set();\n  if (idx >= 0) v.slice(1).forEach(r => { const n = nk(r[idx]); if (n) names.add(n); });\n  return { headers, names, companyColumnFound: idx >= 0 };\n}\nconst q = sheetInfo($('Sheets API: Research Queue').first().json);\nconst o = sheetInfo($('Sheets API: Outreach Review').first().json);\n\n// ---- fail fast (before any Qwen work) if an output-sheet header is not recognised ----\nconst comp = s => nk(s).replace(/_/g, '');\nfunction resolveHeaders(headers) {\n  return headers.map(h => { let f = (cfg.header_overrides || {})[h] || null;\n    if (!f) { const n = nk(h), c = comp(h); for (const [k, al] of Object.entries(cfg.field_aliases)) if (n === k || c === comp(k) || al.some(a => nk(a) === n || comp(a) === c)) { f = k; break; } }\n    return { header: h, field: f }; });\n}\nconst header_map = {}, unmatchedAll = [];\nfor (const [label, info] of [['Research Queue', q], ['Outreach Review', o]]) {\n  const hs = info.headers.filter(h => h.trim() !== '');\n  if (!hs.length) throw new Error(`GrowthOS: sheet \"${label}\" has no header row (check the sheet name in Config and the credential).`);\n  const m = resolveHeaders(hs); header_map[label] = m.map(x => `${x.header} -> ${x.field || 'UNRECOGNISED'}`);\n  m.filter(x => !x.field && !cfg.routing.optional_blank_headers.includes(x.header)).forEach(x => unmatchedAll.push(`${label}: \"${x.header}\"`));\n}\nif (unmatchedAll.length && cfg.routing.strict_headers) throw new Error('GrowthOS: these sheet headers are not recognised, so their columns would stay blank: ' + unmatchedAll.join('; ') + '. Fix: add the header text to the matching list in Config -> field_aliases, or set Config -> header_overrides {\"Header\": \"field_name\"}, or list it in routing.optional_blank_headers if it is a column you fill yourself. Valid field names: ' + Object.keys(cfg.field_aliases).join(', '));\n\n\nconst CANON = {\n  company_name: ['company_name', 'company', 'name'],\n  industry: ['industry', 'sector'],\n  employee_count: ['employee_count', 'employees', 'company_size', 'headcount'],\n  country: ['country', 'geography'],\n\n  // Actual Imase spreadsheet headers:\n  decision_maker: [\n    'decision_maker',\n    'contact',\n    'decision_maker_title',\n    'job_title'\n  ],\n\n  observed_fact: [\n    'observed_fact',\n    'observed_facts',\n    'research_evidence'\n  ],\n\n  pain_hypothesis: ['pain_hypothesis'],\n  buying_trigger: ['buying_trigger', 'trigger'],\n\n  source_status: [\n    'source_status',\n    'evidence_status'\n  ]\n};\n\nconst synth = new RegExp(cfg.routing.synthetic_regex, 'i');\nconst rows = $input.all().map(i => i.json);\nconst seen = new Set(), prospects = [], skipped_existing = [], duplicates_in_batch = [], unmapped = new Set();\nlet nonEmpty = 0;\n\nrows.forEach((r, idx) => {\n  const p = { extra: {} };\n  let any = false;\n  for (const [k, v] of Object.entries(r)) {\n    if (k === 'row_number') { p.source_row = v; continue; }\n    if (txt(v) !== '') any = true;\n    const n = nk(k); const f = Object.keys(CANON).find(c => CANON[c].includes(n));\n    if (f) p[f] = txt(v); else { p.extra[k] = txt(v); unmapped.add(k); }\n  }\n  if (!any) return;                       // fully empty row\n  nonEmpty++;\n  for (const f of Object.keys(CANON)) if (p[f] === undefined) p[f] = '';\n  if (!p.company_name) { duplicates_in_batch.push(`row ${p.source_row ?? idx + 2}: no company_name (skipped)`); return; }\n  const key = nk(p.company_name);\n  if (seen.has(key)) { duplicates_in_batch.push(`${p.company_name} (row ${p.source_row ?? idx + 2}) duplicate in Imase`); return; }\n  seen.add(key);\n  if (!cfg.run.reprocess_existing && (q.names.has(key) || o.names.has(key))) { skipped_existing.push(p.company_name); return; }\n  p.source_row = p.source_row ?? idx + 2;\n  p.prospect_id = key + '_r' + p.source_row;\n  p.missing_essentials = cfg.routing.essential_fields.filter(f => !p[f]);\n  const extraEvidence = [\n  p.source_status,\n  p.extra['Research Source'],\n  p.extra['Evidence Status'],\n  p.extra['Website']\n].join(' ');\n\np.is_synthetic =\n  synth.test(extraEvidence) ||\n  /\\.example(?:\\/|$)/i.test(p.extra['Website'] || '');\n  prospects.push(p);\n});\n\nconst limited = cfg.run.max_prospects > 0 ? prospects.slice(0, cfg.run.max_prospects) : prospects;\nconst batch_context = {\n  run_id: runId, header_map, rows_read: rows.length, non_empty_rows: nonEmpty, to_process: limited.length,\n  limited_by_max_prospects: limited.length < prospects.length, skipped_existing, duplicates_in_batch,\n  imase_extra_columns: [...unmapped],\n  warnings: [\n    ...(q.companyColumnFound ? [] : ['Research Queue: no company column recognised — duplicate protection is off for that sheet']),\n    ...(o.companyColumnFound ? [] : ['Outreach Review: no company column recognised — duplicate protection is off for that sheet'])\n  ]\n};\nreturn limited.map((p, i) => ({ json: { prospect: p, run_id: runId, ...(i === 0 ? { batch_context } : {}) } }));\n"
+      },
+      "id": "d02c2abd-7969-461a-9ee4-1b8edfe61d18",
+      "name": "Prepare Prospects",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "dc7fd33a-6cf3-4094-a02d-9bd071360fd7",
+      "name": "Loop Over Prospects",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1328,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const p = $json.prospect;\nconst q = `\"${p.company_name}\" ${p.country || ''} company`.replace(/\\s+/g, ' ').trim();\nreturn { json: { prospect: p, run_id: $json.run_id, research_query: q } };\n"
+      },
+      "id": "44f04b2e-7dd6-4306-a04c-3e06e1d801c8",
+      "name": "Research Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1536,
+        144
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "584ec5ba-b7d2-4746-9d5d-9499952e1406",
+              "leftValue": "={{ $('Config').first().json.config.run.research_enabled }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a160b7ac-9ddb-4518-ba33-f6fae8c18649",
+      "name": "Research Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        144
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://html.duckduckgo.com/html/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.research_query }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "en-US,en;q=0.9"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "id": "21cdd97f-1f23-44f4-b974-25ec709339be",
+      "name": "Web Search (DuckDuckGo)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1984,
+        64
+      ],
+      "notesInFlow": false,
+      "onError": "continueRegularOutput",
+      "notes": "Free, key-less. May be blocked (HTTP 202/403/captcha) — then research is marked unavailable and the prospect goes to Research Queue. No retries on purpose."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const cfg = $('Config').first().json.config;\nconst nk = s => String(s ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');\nconst clean = h => String(h || '').replace(/<[^>]+>/g,' ').replace(/&amp;/g,'&').replace(/&quot;/g,'\"').replace(/&#x27;|&#39;/g,\"'\").replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/\\s+/g,' ').trim();\n\n// ---- locate the prospect + (optional) search response ----\nlet prospect, research = { status: 'not_attempted', reason: 'research_enabled=false', query: '', results: [] };\nif ($json.prospect) {                                   // came from IF \"false\" branch (research off)\n  prospect = $json.prospect;\n} else {                                                // came from the web-search HTTP node\n  const rq = $('Research Query').item.json; prospect = rq.prospect;\n  research = { status: 'unavailable', reason: '', query: rq.research_query, results: [] };\n  const code = $json.statusCode, body = typeof $json.body === 'string' ? $json.body : '';\n  if ($json.error) research.reason = 'request_failed: ' + String(typeof $json.error === 'string' ? $json.error : ($json.error.message || JSON.stringify($json.error))).slice(0, 200);\n  else if (code !== 200 || /anomaly|captcha|unusual traffic|challenge-form/i.test(body)) research.reason = `search_blocked (HTTP ${code})`;\n  else {\n    const found = [];\n    for (const blk of body.split(/<div[^>]+class=\"[^\"]*\\bresult\\b[^\"]*\"/i).slice(1)) {\n      if (/result--ad/.test(blk.slice(0, 200))) continue;\n      const tag = blk.match(/<a\\b[^>]*result__a[^>]*>/i); if (!tag) continue;\n      const hm = tag[0].match(/href=\"([^\"]+)\"/i); if (!hm) continue;\n      let url = hm[1].replace(/&amp;/g, '&'); const u = url.match(/[?&]uddg=([^&]+)/);\n      if (u) { try { url = decodeURIComponent(u[1]); } catch (e) {} }\n      if (url.startsWith('//')) url = 'https:' + url;\n      const title = clean((blk.slice(blk.indexOf(tag[0]) + tag[0].length).match(/^([\\s\\S]*?)<\\/a>/i) || [])[1]);\n      const sn = blk.match(/result__snippet[^>]*>([\\s\\S]*?)<\\/(?:a|td|div)>/i);\n      found.push({ title, url, snippet: sn ? clean(sn[1]).slice(0, 300) : '' });\n    }\n    const STOP = new Set(['inc','ltd','llc','gmbh','corp','co','company','group','limited','plc','sa','ag','the']);\n    const toks = nk(prospect.company_name).split('_').filter(t => t.length >= 3 && !STOP.has(t)).slice(0, 3);\n    const rel = found.filter(r => { const hay = (r.title + ' ' + r.snippet + ' ' + r.url).toLowerCase(); return toks.length && toks.every(t => hay.includes(t)); });\n    research.results = rel.slice(0, 5);\n    if (!found.length) research.reason = 'no_results_parsed';\n    else if (!rel.length) research.reason = 'results_not_about_this_company';\n    else research.status = 'ok';\n  }\n}\n\nconst sup = ['company_name','industry','employee_count','country','decision_maker','observed_fact','pain_hypothesis','buying_trigger','source_status']\n  .map(k => `${k}: ${prospect[k] || '(missing)'}`).join('\\n');\nconst res = research.status === 'ok'\n  ? research.results.map((r, i) => `[${i + 1}] ${r.title} | ${r.url} | ${r.snippet}`).join('\\n')\n  : `(none — research ${research.status}${research.reason ? ': ' + research.reason : ''}. Do NOT claim any search-result evidence.)`;\nconst st = '{\"status\":\"confirmed|inferred|unknown\",\"evidence_type\":\"supplied|search_result|hypothesis|none\",\"evidence\":\"short quote from the source, or empty\"}';\n\nconst prompt = `You are a careful B2B sales analyst. Analyse ONE prospect and return ONE JSON object, nothing else.\n\nRULES\n- NEVER invent facts. Use only SUPPLIED DATA and PUBLIC SEARCH RESULTS below. If something is not there it is \"unknown\".\n- evidence_type: \"supplied\" = found in SUPPLIED DATA; \"search_result\" = found in a PUBLIC SEARCH RESULTS snippet (this is search-result evidence from a snippet, NOT an independently verified fact; cite its url); \"hypothesis\" = your own inference; \"none\".\n- status \"confirmed\" is allowed ONLY with evidence_type supplied/search_result AND a short evidence quote copied from that source. A reasoned guess is \"inferred\" (evidence_type hypothesis). No basis = \"unknown\".\n- BANT: judge Budget, Authority, Need and Timeline separately, each with its own evidence.\n- AUTHORITY: a job title alone is NOT proof of purchasing authority. \"confirmed\" needs evidence that this person approves, owns or signs off budget/purchasing decisions. A senior title without such evidence = \"inferred\"; no information = \"unknown\".\n- BUDGET: confirmed only with an explicit budget, spend or funding statement in the sources; funding news or company size alone = \"inferred\" at most.\n- TIMELINE: confirmed only with an explicit date, deadline or project window; otherwise \"inferred\" or \"unknown\". recommended_contact_timing must follow the timeline evidence; if none, write \"unknown\".\n- Treat source_status as a data-quality signal; if it says synthetic/unverified, say so in contradictions or missing_information.\n- Report real contradictions between supplied data and search results in \"contradictions\" (empty list if none).\n- Max 4 short items per list; strings under 220 characters.\n- Email: max 90 words, mention only supplied or search-result facts, phrase hypotheses as questions, no invented numbers, sign off \"${cfg.offer.sender_name}\". If evidence is too thin, set email_subject and email_draft to \"\".\n\nWHAT WE SELL: ${cfg.offer.description}\n\nSUPPLIED DATA (from the user's spreadsheet):\nprospect_key: ${prospect.prospect_id}\n${sup}\n\nPUBLIC SEARCH RESULTS (web-search snippets; unverified):\n${res}\n\nReturn exactly this JSON shape:\n{\"prospect_key\":\"<echo prospect_key>\",\"company_name\":\"<echo the exact company_name>\",\"company_overview\":\"\",\"supplied_facts\":[],\"search_result_evidence\":[{\"fact\":\"\",\"source_url\":\"<url from the results above>\"}],\"hypotheses\":[],\"unknowns\":[],\n\"problem_alignment\":${st},\"buying_trigger\":${st},\n\"bant\":{\"budget\":${st},\"authority\":${st},\"need\":${st},\"timeline\":${st}},\n\"pain_points\":[],\"pain_hypotheses\":[],\"buying_signals\":[],\"negative_signals\":[],\"potential_solutions\":[],\"missing_information\":[],\"research_actions\":[],\n\"reasons_to_pursue\":[],\"reasons_to_avoid\":[],\"contradictions\":[],\"recommended_contact_timing\":\"\",\"recommended_next_action\":\"\",\"pitch_angle\":\"\",\"value_hypothesis\":\"\",\"email_subject\":\"\",\"email_draft\":\"\"}`;\n\nconst o = cfg.ollama;\nreturn { json: { prospect, research, run_id: $json.run_id || $('Research Query').item?.json?.run_id || '',\n  ollama_body: { model: o.model, prompt, stream: false, format: 'json', think: false,\n                 options: { temperature: o.temperature, num_ctx: o.num_ctx, num_predict: o.num_predict } } } };\n"
+      },
+      "id": "1bc75bec-0ffc-43a3-ad3a-b297fae6d142",
+      "name": "Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2208,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.config.ollama.url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.ollama_body) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "2e840f5a-9916-4a37-9c5d-999ae322630c",
+      "name": "Qwen (Ollama)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2416,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "notesInFlow": false,
+      "onError": "continueRegularOutput",
+      "notes": "Sequential: Loop batch size = 1. Max 2 tries, no endless retries."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const cfg = $('Config').first().json.config;\nconst ctx = $('Build Prompt').item.json;           // the SAME prospect this response belongs to\nconst prospect = ctx.prospect, research = ctx.research, resp = $json;\nconst nk = s => String(s ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');\nconst s = (v, n = 300) => v == null ? '' : String(v).replace(/\\s+/g, ' ').trim().slice(0, n);\nconst list = (v, n = 4) => (Array.isArray(v) ? v : (v ? [v] : [])).map(x => typeof x === 'string' ? x : (x && typeof x === 'object' ? (x.fact || x.text || JSON.stringify(x)) : String(x))).map(x => s(x, 240)).filter(Boolean).slice(0, n);\nconst flags = [], errors = [];\n\n// ---------- 1. validate + parse Qwen JSON ----------\nlet raw = null, a = null, analysis_status = 'ok';\nif (resp.error) { analysis_status = 'failed'; errors.push('ollama_request_failed: ' + s(typeof resp.error === 'string' ? resp.error : (resp.error.message || JSON.stringify(resp.error)), 200)); }\nelse {\n  raw = String(resp.response ?? '').replace(/<think>[\\s\\S]*?<\\/think>/gi, '').replace(/```(?:json)?/gi, '').trim();\n  const i = raw.indexOf('{'), j = raw.lastIndexOf('}');\n  if (i < 0 || j <= i) { analysis_status = 'failed'; errors.push('no_json_in_response'); }\n  else { try { a = JSON.parse(raw.slice(i, j + 1)); } catch (e) { analysis_status = 'failed'; errors.push('malformed_json: ' + s(e.message, 100)); } }\n  if (a && (typeof a !== 'object' || Array.isArray(a))) { a = null; analysis_status = 'failed'; errors.push('json_not_an_object'); }\n}\nif (a) {                                            // wrong-prospect guards (company name AND prospect_key)\n  const e = nk(a.company_name), p = nk(prospect.company_name), k = s(a.prospect_key, 120);\n  if (e && !(e === p || e.includes(p) || p.includes(e))) { errors.push(`company_mismatch: response was for \"${s(a.company_name, 80)}\"`); a = null; analysis_status = 'failed'; }\n  else if (k && k !== prospect.prospect_id) { errors.push(`prospect_key_mismatch: got \"${k}\"`); a = null; analysis_status = 'failed'; }\n  else if (!e) flags.push('company_name_not_echoed');\n}\na = a || {};\nconst sources = ['observed_fact','buying_trigger','industry','decision_maker','country','employee_count'].map(k => prospect[k] || '').join(' ').toLowerCase();\nconst researchText = research.status === 'ok' ? research.results.map(r => r.title + ' ' + r.snippet).join(' ').toLowerCase() : '';\n\n// ---------- 2. evidence judge (downgrades unsupported \"confirmed\") ----------\nconst overlap = (ev, hay) => { const t = (String(ev).toLowerCase().match(/[a-z0-9]{4,}/g) || []); if (!t.length) return 0; return t.filter(w => hay.includes(w)).length / t.length; };\nconst M = cfg.multipliers;\nfunction judge(obj, name) {\n  let st = nk(obj && obj.status), type = nk(obj && obj.evidence_type), ev = s(obj && obj.evidence, 220), note = '';\n  if (type === 'verified' || type === 'search') type = 'search_result';\n  if (!['confirmed','inferred','unknown'].includes(st)) st = 'unknown';\n  if (st === 'confirmed') {\n    const ok = (type === 'supplied' && overlap(ev, sources) >= 0.5) || (type === 'search_result' && research.status === 'ok' && overlap(ev, researchText) >= 0.5);\n    if (!ok) { st = 'inferred'; note = 'downgraded: evidence not traceable to supplied data or search results'; flags.push(`${name}_downgraded`); }\n  }\n  if (st === 'inferred' && !ev) { st = 'unknown'; note = 'no evidence given'; }\n  return { status: st, evidence_type: type || 'none', evidence: ev, note };\n}\n\n// ---------- 3. deterministic scoring ----------\nconst W = cfg.weights, I = cfg.icp;\nconst hasTerm = (text, term) => { const t = String(term).toLowerCase().trim(); return !!t && new RegExp('(^|[^a-z0-9])' + t.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&') + '([^a-z0-9]|$)').test(String(text).toLowerCase()); };\nconst anyTerm = (text, arr) => arr.some(t => hasTerm(text, t));\nconst parseEmp = v => { const n = (String(v ?? '').replace(/,/g, '').match(/\\d+(\\.\\d+)?/g) || []).map(Number); return !n.length ? null : (n.length >= 2 ? (n[0] + n[1]) / 2 : n[0]); };\nconst inR = (x, r) => x >= r[0] && x <= r[1];\nconst icp = [], bant = [];\nconst add = (arr, criterion, max, status, type, note) => arr.push({ criterion, max, status, evidence_type: type, note, points: +(max * M[status]).toFixed(2) });\n\nif (!prospect.industry) add(icp, 'industry', W.icp.industry, 'unknown', 'none', 'industry missing');\nelse if (anyTerm(prospect.industry, I.target_industries)) add(icp, 'industry', W.icp.industry, 'confirmed', 'supplied', `\"${prospect.industry}\" is a target industry`);\nelse if (anyTerm(prospect.industry, I.adjacent_industries)) add(icp, 'industry', W.icp.industry, 'inferred', 'supplied', `\"${prospect.industry}\" is adjacent`);\nelse add(icp, 'industry', W.icp.industry, 'unknown', 'supplied', `\"${prospect.industry}\" is outside ICP`);\nconst emp = parseEmp(prospect.employee_count);\nif (emp === null) add(icp, 'employee_range', W.icp.employee_range, 'unknown', 'none', 'employee_count missing/unparseable');\nelse if (inR(emp, I.employee_ideal)) add(icp, 'employee_range', W.icp.employee_range, 'confirmed', 'supplied', `${emp} in ideal range`);\nelse if (inR(emp, I.employee_acceptable)) add(icp, 'employee_range', W.icp.employee_range, 'inferred', 'supplied', `${emp} in acceptable range`);\nelse add(icp, 'employee_range', W.icp.employee_range, 'unknown', 'supplied', `${emp} outside range`);\nif (!prospect.country) add(icp, 'geography', W.icp.geography, 'unknown', 'none', 'country missing');\nelse if (anyTerm(prospect.country, I.target_countries)) add(icp, 'geography', W.icp.geography, 'confirmed', 'supplied', 'target country');\nelse if (anyTerm(prospect.country, I.adjacent_countries)) add(icp, 'geography', W.icp.geography, 'inferred', 'supplied', 'adjacent country');\nelse add(icp, 'geography', W.icp.geography, 'unknown', 'supplied', 'outside target geography');\nconst dm = prospect.decision_maker, senior = anyTerm(dm, I.senior_titles), func = anyTerm(dm, I.relevant_functions);\nif (!dm) add(icp, 'decision_maker', W.icp.decision_maker, 'unknown', 'none', 'decision_maker missing');\nelse if (senior && func) add(icp, 'decision_maker', W.icp.decision_maker, 'confirmed', 'supplied', 'senior + relevant function (relevance only, not purchasing authority)');\nelse if (senior || func) add(icp, 'decision_maker', W.icp.decision_maker, 'inferred', 'supplied', senior ? 'senior, function unclear' : 'relevant function, seniority unclear');\nelse add(icp, 'decision_maker', W.icp.decision_maker, 'unknown', 'supplied', 'title not clearly relevant');\nconst pa = judge(a.problem_alignment, 'problem_alignment'), bt = judge(a.buying_trigger, 'buying_trigger');\nadd(icp, 'problem_alignment', W.icp.problem_alignment, pa.status, pa.evidence_type, pa.evidence || pa.note);\nadd(icp, 'buying_trigger', W.icp.buying_trigger, bt.status, bt.evidence_type, bt.evidence || bt.note);\n\n// BANT — all four judged on evidence\nconst b = a.bant || {}, bu = judge(b.budget, 'budget'), ne = judge(b.need, 'need'), ti = judge(b.timeline, 'timeline'), au = judge(b.authority, 'authority');\n// Authority: a job title alone is NOT proof. \"confirmed\" needs traceable evidence of approval/budget/purchasing role beyond the title itself.\nconst AUTH = /(approv|budget|sign(s|ed)? off|signatory|purchas|procure|vendor (selection|choice)|final say|controls? (the )?(spend|budget)|owns? (the )?(budget|purchas|decision)|responsib\\w* for (buying|purchas|spend|budget|vendor))/i;\nif (au.status === 'confirmed') {\n  const titleWords = new Set((String(dm).toLowerCase().match(/[a-z0-9]{3,}/g) || []).concat(['decision', 'maker', 'decisionmaker', 'contact', 'title']));\n  const evBeyondTitle = (au.evidence.toLowerCase().match(/[a-z0-9]+/g) || []).filter(w => !titleWords.has(w)).join(' ');\n  if (!AUTH.test(evBeyondTitle)) { au.status = 'inferred'; au.note = 'title alone is not proof of purchasing authority'; flags.push('authority_title_only'); }\n}\nif (au.status === 'unknown' && dm && senior) { au.status = 'inferred'; au.evidence_type = 'supplied'; au.evidence = `Title only: \"${s(dm, 80)}\" (suggests seniority; purchasing authority NOT confirmed)`; au.note = 'title-only inference'; }\n// Budget / Timeline: \"confirmed\" needs evidence that is actually ABOUT budget/funding or a date/window — not just any traceable quote.\nconst BUDGET_TERMS = /(budget|spend|spending|invest|funding|funded|raised|series [a-e]\\b|seed round|allocated|grant|[$€£]\\s?\\d)/i;\nconst TIME_TERMS = /(\\b20\\d\\d\\b|\\bq[1-4]\\b|quarter|this (month|year)|next (week|month|quarter|year)|within \\d+|deadline|go-live|by (end|early|mid|late)|by (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|immediately|asap|\\d+ (weeks?|months?))/i;\nif (bu.status === 'confirmed' && !BUDGET_TERMS.test(bu.evidence)) { bu.status = 'inferred'; bu.note = 'evidence does not state a budget/funding fact'; flags.push('budget_evidence_not_about_budget'); }\nif (ti.status === 'confirmed' && !TIME_TERMS.test(ti.evidence)) { ti.status = 'inferred'; ti.note = 'evidence does not state a date/time window'; flags.push('timeline_evidence_not_about_timing'); }\nadd(bant, 'budget', W.bant.budget, bu.status, bu.evidence_type, bu.evidence || bu.note);\nadd(bant, 'authority', W.bant.authority, au.status, au.evidence_type, au.evidence || au.note);\nadd(bant, 'need', W.bant.need, ne.status, ne.evidence_type, ne.evidence || ne.note);\nadd(bant, 'timeline', W.bant.timeline, ti.status, ti.evidence_type, ti.evidence || ti.note);\n\nconst sum = arr => +arr.reduce((t, x) => t + x.points, 0).toFixed(1);\nconst icp_score = sum(icp), bant_score = sum(bant);\nconst overall = +(icp_score * W.overall.icp + bant_score * W.overall.bant).toFixed(1);\nconst tier = overall >= W.tiers.p1 ? 'P1' : overall >= W.tiers.p2 ? 'P2' : 'P3';\nconst quadrant = icp_score >= 60 ? (bant_score >= 50 ? 'Strong fit + ready' : 'Strong fit, low readiness') : (bant_score >= 50 ? 'Weak fit, active need (re-check ICP)' : 'Weak fit, low readiness');\n\n// ---------- 4. sanitise analysis ----------\nconst hypotheses = list(a.hypotheses);\nconst byUrl = new Map((research.results || []).map(r => [r.url, r]));\nconst rawSE = Array.isArray(a.search_result_evidence) ? a.search_result_evidence : (Array.isArray(a.verified_facts) ? a.verified_facts : []);\nconst search_result_evidence = [];\nfor (const x of rawSE) {\n  const fact = s(x && (x.fact || (typeof x === 'string' ? x : '')), 240), url = s(x && x.source_url, 300); if (!fact) continue;\n  const r = byUrl.get(url);\n  if (!r) { flags.push('unsourced_search_evidence_dropped'); hypotheses.push('(unsourced) ' + fact); continue; }\n  if (overlap(fact, (r.title + ' ' + r.snippet).toLowerCase()) < 0.4) { flags.push('unsupported_search_evidence_dropped'); continue; }\n  if (search_result_evidence.length < 4) search_result_evidence.push({ fact, source_url: url, source_title: r.title, excerpt: r.snippet, level: 'search-result evidence (snippet; not independently verified)' });\n}\nlet email_subject = s(a.email_subject, 150), email_draft = String(a.email_draft ?? '').trim().slice(0, 1500);\nif (email_draft) {\n  const hay = (sources + ' ' + researchText);\n  const bad = (email_draft.match(/\\d[\\d,.]*%?/g) || []).filter(n => !hay.includes(n.toLowerCase()));\n  if (bad.length) flags.push('email_contains_unverified_numbers: ' + bad.slice(0, 3).join(','));\n}\nconst judged = { problem_alignment: pa, buying_trigger: bt, budget: bu, authority: au, need: ne, timeline: ti };\nconst unknownBant = ['budget', 'authority', 'need', 'timeline'].filter(k => judged[k].status === 'unknown');\nconst inferredBant = ['budget', 'authority', 'need', 'timeline'].filter(k => judged[k].status === 'inferred');\nconst unknown_information = [...new Set([...list(a.unknowns), ...list(a.missing_information), ...unknownBant.map(k => `${k}: no evidence`), ...inferredBant.map(k => `${k}: inferred only, not confirmed`), ...prospect.missing_essentials.map(f => `missing field: ${f}`)])].slice(0, 10);\nconst research_actions = [...new Set([...list(a.research_actions), ...unknownBant.concat(inferredBant).map(k => `Find evidence to confirm ${k}`), ...(research.status !== 'ok' ? [`Public research ${research.status}${research.reason ? ' (' + research.reason + ')' : ''}: research manually`] : [])])].slice(0, 8);\nconst recommended_contact_timing = judged.timeline.status === 'unknown' ? 'Timing unknown — no timeline evidence; confirm before outreach' : s(a.recommended_contact_timing, 200) || 'Timeline ' + judged.timeline.status + ': ' + judged.timeline.evidence;\n\n// evidence confidence (heuristic): snippets are search-result evidence, never \"verified\"\nconst domains = new Set((research.results || []).map(r => { try { return new URL(r.url).hostname.replace(/^www\\./, ''); } catch (e) { return r.url; } }));\nconst srBacked = Object.values(judged).filter(j => j.evidence_type === 'search_result' && j.status !== 'unknown').length + search_result_evidence.length;\nconst evidence_confidence = research.status !== 'ok' ? (prospect.observed_fact && analysis_status === 'ok' ? 'low (supplied data only; no search results)' : 'none')\n  : (search_result_evidence.length >= 2 && domains.size >= 2 && !prospect.is_synthetic ? 'high' : (srBacked >= 1 ? 'medium' : 'low'));\n\nconst analysis = {\n  company_overview: s(a.company_overview, 400), supplied_facts: list(a.supplied_facts), search_result_evidence, hypotheses, unknown_information,\n  pain_points: list(a.pain_points), pain_hypotheses: list(a.pain_hypotheses), buying_signals: list(a.buying_signals), negative_signals: list(a.negative_signals),\n  potential_solutions: list(a.potential_solutions), missing_information: list(a.missing_information), research_actions,\n  reasons_to_pursue: list(a.reasons_to_pursue), reasons_to_avoid: list(a.reasons_to_avoid), contradictions: list(a.contradictions),\n  recommended_contact_timing, recommended_next_action: s(a.recommended_next_action, 300), pitch_angle: s(a.pitch_angle, 300), value_hypothesis: s(a.value_hypothesis, 300),\n  email_subject, email_draft, judged\n};\nreturn { json: { prospect, research, analysis, analysis_status, errors, flags: [...new Set(flags)], evidence_confidence, run_id: ctx.run_id,\n  scores: { icp_score, bant_score, overall, tier, quadrant, icp_breakdown: icp, bant_breakdown: bant } } };\n"
+      },
+      "id": "23042306-9dba-47de-ba80-74ac7c79d655",
+      "name": "Parse & Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        240
+      ],
+      "notesInFlow": true,
+      "notes": "Validates JSON, checks evidence, computes ICP/BANT/overall deterministically."
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Config').first().json.config, R = cfg.routing;\nconst ctx = $('Prepare Prospects').first().json.batch_context;\nconst nk = s => String(s ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');\nconst comp = s => nk(s).replace(/_/g, '');\nconst items = $input.all().map(i => i.json);\n\n// ---------- integrity: every result must still belong to the prospect it started as ----------\nconst original = new Map($('Prepare Prospects').all().map(i => [i.json.prospect.prospect_id, i.json.prospect]));\nconst seenKeys = new Set();\nfor (const r of items) {\n  const k = r.prospect.prospect_id, o = original.get(k);\n  if (!o || o.company_name !== r.prospect.company_name) throw new Error(`GrowthOS integrity error: prospect_key \"${k}\" does not match the original Imase prospect.`);\n  if (seenKeys.has(k)) throw new Error(`GrowthOS integrity error: duplicate prospect_key \"${k}\" in results.`);\n  seenKeys.add(k);\n}\n// ---------- rank across the whole batch ----------\nitems.sort((x, y) => y.scores.overall - x.scores.overall || y.scores.icp_score - x.scores.icp_score || x.prospect.company_name.localeCompare(y.prospect.company_name));\n\n// ---------- header discovery (read at runtime from the real sheets) ----------\nfunction headersOf(name) {\n  const v = $(name).first().json.values; const h = (v && v[0] ? v[0] : []).map(String).filter(x => x.trim() !== '');\n  if (!h.length) throw new Error(`${name}: the sheet has no header row — cannot map columns.`);\n  return h;\n}\nfunction resolve(headers) {\n  return headers.map(h => { let f = (cfg.header_overrides || {})[h] || null;\n    if (!f) { const n = nk(h), c = comp(h); for (const [k, al] of Object.entries(cfg.field_aliases)) if (n === k || c === comp(k) || al.some(a => nk(a) === n || comp(a) === c)) { f = k; break; } }\n    return { header: h, field: f }; });\n}\nconst qMap = resolve(headersOf('Sheets API: Research Queue')), oMap = resolve(headersOf('Sheets API: Outreach Review'));\nconst cell = v => Array.isArray(v) ? v.join(' | ') : (v === null || v === undefined ? '' : (typeof v === 'object' ? JSON.stringify(v) : v));\nconst mapRow = (F, map) => { const out = {}; for (const { header, field } of map) { if (field && !(field in F)) throw new Error(`GrowthOS: header \"${header}\" maps to field \"${field}\" which the workflow does not produce.`); out[header] = field ? cell(F[field]) : ''; } return out; };\n\nconst NEXT = {\n  ai_analysis_failed: 'Re-run this prospect (check Ollama is running and the model output), or analyse manually.',\n  synthetic_data: 'Replace with a verified real company/contact, or confirm the data is real and re-run.',\n  missing_essentials: 'Fill the missing fields in Imase, then re-run.',\n  low_icp_fit: `ICP score is below ${R.min_icp_for_outreach}. Re-check industry/size/geography; deprioritise unless new evidence appears.`,\n  low_priority_score: `Overall priority is below ${R.min_overall_for_outreach}. Gather evidence for the unknown BANT items, then re-run.`,\n  insufficient_evidence: 'Find relevant supporting evidence (website, news, hiring, tech stack) for a pain or buying trigger.',\n  conflicting_evidence: 'Resolve the contradictions listed, then re-run.',\n  research_unavailable: 'Public search did not succeed. Research manually or retry later.'\n};\nconst out = [], now = new Date().toISOString();\nitems.forEach((r, idx) => {\n  const p = r.prospect, an = r.analysis, sc = r.scores, rs = r.research, J = an.judged;\n  const reasons = [];\n  const researchOk = rs.status === 'ok', needResearch = R.require_research_for_outreach || cfg.run.research_enabled;\n  const searchEvidence = an.search_result_evidence.length > 0 || Object.values(J).some(j => j.evidence_type === 'search_result' && j.status !== 'unknown');\n  const hasSignal = J.problem_alignment.status !== 'unknown' || J.buying_trigger.status !== 'unknown';\n  if (r.analysis_status !== 'ok') reasons.push(['ai_analysis_failed', r.errors.join('; ')]);\n  if (R.synthetic_to_queue && p.is_synthetic) reasons.push(['synthetic_data', `source_status=\"${p.source_status}\"`]);\n  if (p.missing_essentials.length) reasons.push(['missing_essentials', 'missing: ' + p.missing_essentials.join(', ')]);\n  if (sc.icp_score < R.min_icp_for_outreach) reasons.push(['low_icp_fit', `ICP ${sc.icp_score} < ${R.min_icp_for_outreach}`]);\n  if (sc.overall < R.min_overall_for_outreach) reasons.push(['low_priority_score', `overall ${sc.overall} < ${R.min_overall_for_outreach}`]);\n  if (needResearch && !researchOk) reasons.push(['research_unavailable', rs.reason || rs.status]);\n  if (r.analysis_status === 'ok') {\n    if (!hasSignal) reasons.push(['insufficient_evidence', 'no relevant problem or buying signal']);\n    else if (R.require_research_for_outreach && researchOk && !searchEvidence) reasons.push(['insufficient_evidence', 'search ran but no search-result evidence supports a claim']);\n    else if (!R.require_research_for_outreach && !p.observed_fact && !searchEvidence) reasons.push(['insufficient_evidence', 'no observed_fact or search-result evidence']);\n  }\n  if (an.contradictions.length) reasons.push(['conflicting_evidence', an.contradictions.join('; ')]);\n  const eligible = reasons.length === 0, route = eligible ? 'outreach' : 'research_queue';\n\n  const srcList = (rs.results || []);\n  const F = {\n    prospect_key: p.prospect_id, rank: idx + 1, priority_tier: sc.tier, overall_priority_score: sc.overall, icp_fit_score: sc.icp_score, bant_readiness_score: sc.bant_score, fit_intent_quadrant: sc.quadrant,\n    icp_breakdown: sc.icp_breakdown.map(x => `${x.criterion} ${x.points}/${x.max} (${x.status})`).join('; '),\n    bant_breakdown: sc.bant_breakdown.map(x => `${x.criterion} ${x.points}/${x.max} (${x.status})`).join('; '),\n    bant_summary: ['budget', 'authority', 'need', 'timeline'].map(k => `${k}: ${J[k].status}`).join('; '),\n    budget_status: J.budget.status, budget_evidence: [J.budget.evidence && `[${J.budget.evidence_type}] ${J.budget.evidence}`, J.budget.note].filter(Boolean).join(' — ') || 'none',\n    authority_status: J.authority.status, authority_evidence: [J.authority.evidence && `[${J.authority.evidence_type}] ${J.authority.evidence}`, J.authority.note].filter(Boolean).join(' — ') || 'none',\n    need_status: J.need.status, need_evidence: [J.need.evidence && `[${J.need.evidence_type}] ${J.need.evidence}`, J.need.note].filter(Boolean).join(' — ') || 'none',\n    timeline_status: J.timeline.status, timeline_evidence: [J.timeline.evidence && `[${J.timeline.evidence_type}] ${J.timeline.evidence}`, J.timeline.note].filter(Boolean).join(' — ') || 'none',\n    recommended_contact_timing: an.recommended_contact_timing,\n    company_name: p.company_name, industry: p.industry, employee_count: p.employee_count, country: p.country, decision_maker: p.decision_maker,\n    observed_fact: p.observed_fact, pain_hypothesis: p.pain_hypothesis, buying_trigger: p.buying_trigger, source_status: p.source_status,\n    company_overview: an.company_overview, pain_points: an.pain_points, ai_pain_hypotheses: an.pain_hypotheses, buying_signals: an.buying_signals, negative_signals: an.negative_signals,\n    potential_solutions: an.potential_solutions, recommended_solution: an.potential_solutions[0] || '', value_hypothesis: an.value_hypothesis, pitch_angle: an.pitch_angle,\n    missing_information: an.missing_information, unknown_information: an.unknown_information, research_actions: an.research_actions,\n    reasons_to_pursue: an.reasons_to_pursue, reasons_to_avoid: an.reasons_to_avoid, recommended_next_action: an.recommended_next_action,\n    supplied_facts: an.supplied_facts,\n    search_result_evidence: an.search_result_evidence.map(v => `[search result] ${v.fact} (${v.source_url}) — excerpt: \"${v.excerpt}\"`),\n    hypotheses: an.hypotheses, contradictions: an.contradictions,\n    evidence: [...an.supplied_facts.map(x => '[supplied] ' + x), ...an.search_result_evidence.map(v => `[search result, unverified] ${v.fact}`)].join(' | '),\n    research_sources: srcList.map(x => `${x.title} — ${x.url}`), source_count: srcList.length,\n    research_excerpts: srcList.map((x, i) => `[${i + 1}] ${x.title}: ${x.snippet} (${x.url})`).join(' | '),\n    research_status: rs.status + (rs.reason ? ` (${rs.reason})` : ''), evidence_confidence: r.evidence_confidence,\n    queue_reason: reasons.map(x => `${x[0]}: ${x[1]}`).join(' || '),\n    next_step: [...new Set(reasons.map(x => NEXT[x[0]]))].join(' '),\n    email_subject: eligible ? an.email_subject : '', email_draft: eligible ? an.email_draft : '',\n    outreach_allowed: false,                       // HARD RULE: never true; a human must approve\n    human_approval_status: 'PENDING',\n    review_status: eligible ? 'PENDING_HUMAN_REVIEW' : 'RESEARCH_REQUIRED',\n    review_eligible: eligible,                     // = passed all Outreach Review gates (eligible for HUMAN REVIEW; NOT permission to send)\n    human_review_notes: [...r.flags, ...(eligible && !an.email_draft ? ['email_draft_missing'] : []), ...Object.entries(J).filter(([, v]) => v.note).map(([k, v]) => `${k}: ${v.note}`)].join('; '),\n    analysis_status: r.analysis_status + (r.errors.length ? ': ' + r.errors.join('; ') : ''),\n    source_row: p.source_row, run_id: r.run_id, processed_at: now\n  };\n  if (F.outreach_allowed !== false) throw new Error('SAFETY: outreach_allowed must be false');\n  out.push({ json: { __route: route, __s: { key: p.prospect_id, company: p.company_name, tier: sc.tier, overall: sc.overall, icp: sc.icp_score, bant: sc.bant_score, route, industry: p.industry,\n      pains: an.pain_points.length ? an.pain_points : (p.pain_hypothesis ? [p.pain_hypothesis] : []), angle: an.pitch_angle, solution: an.potential_solutions[0] || '',\n      reasons: reasons.map(x => x[0]), failed: r.analysis_status !== 'ok', research_status: rs.status, evidence_confidence: String(r.evidence_confidence).split(' ')[0] },\n    ...mapRow(F, route === 'outreach' ? oMap : qMap) } });\n});\n// ---- warnings: columns that would be entirely blank are reported, never silent ----\nconst warnings = [...(ctx.warnings || [])];\nfor (const [label, map, rt] of [['Research Queue', qMap, 'research_queue'], ['Outreach Review', oMap, 'outreach']]) {\n  const rows = out.filter(o => o.json.__route === rt);\n  map.forEach(m => { if (!m.field) warnings.push(`${label}: header \"${m.header}\" is not recognised and was left blank`); else if (rows.length && rows.every(o => o.json[m.header] === '' || o.json[m.header] === undefined)) warnings.push(`${label}: column \"${m.header}\" (${m.field}) was empty for every row written this run`); });\n}\nif (out.length) out[0].json.__meta = { ctx, warnings };\nreturn out;\n"
+      },
+      "id": "26c83c87-d2e7-423a-90a7-c923be1102ac",
+      "name": "Rank & Route",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1536,
+        464
+      ],
+      "notesInFlow": true,
+      "notes": "Ranks the whole batch, decides Research Queue vs Outreach Review, maps to the REAL sheet headers. outreach_allowed is hard-coded false."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1e67154b-a7e3-4133-9d79-a34b5e837129",
+              "leftValue": "={{ $json.__route }}",
+              "rightValue": "outreach",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "869fa1b8-863c-43a7-9c8a-bb0b5a0a48c2",
+      "name": "To Outreach Review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Remove internal fields; hard safety check that no \"outreach_allowed\" column can ever be anything but false.\nreturn $input.all().map(i => {\n  const { __route, __s, __meta, ...row } = i.json;\n  for (const [k, v] of Object.entries(row)) if (/^outreach_?allowed$/.test(k.toLowerCase().replace(/[^a-z]/g, '')) && v !== false) throw new Error('SAFETY: outreach_allowed must be FALSE for every record');\n  return { json: row };\n});\n"
+      },
+      "id": "441fdfd6-320b-45c2-a060-dfa717d33424",
+      "name": "Clean Outreach Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1984,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Remove internal fields; hard safety check that no \"outreach_allowed\" column can ever be anything but false.\nreturn $input.all().map(i => {\n  const { __route, __s, __meta, ...row } = i.json;\n  for (const [k, v] of Object.entries(row)) if (/^outreach_?allowed$/.test(k.toLowerCase().replace(/[^a-z]/g, '')) && v !== false) throw new Error('SAFETY: outreach_allowed must be FALSE for every record');\n  return { json: row };\n});\n"
+      },
+      "id": "068ebc7e-beaf-4a1e-8c75-7abe01dbcf63",
+      "name": "Clean Queue Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1984,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.config.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config').first().json.config.sheets.outreach }}"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "da5dd01b-1e2d-4ad2-891f-d5336867609e",
+      "name": "Append: Outreach Review",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2208,
+        336
+      ],
+      "notesInFlow": true,
+      "notes": "⚠ SELECT YOUR EXISTING \"Google Sheets OAuth2\" CREDENTIAL HERE (4 of 5)"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.config.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config').first().json.config.sheets.queue }}"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "9b8c11ef-fff7-45a5-90e7-4f7f630c17f5",
+      "name": "Append: Research Queue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2208,
+        528
+      ],
+      "notesInFlow": true,
+      "notes": "⚠ SELECT YOUR EXISTING \"Google Sheets OAuth2\" CREDENTIAL HERE (5 of 5)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all().map(i => i.json), rows = items.map(i => i.__s), meta = (items[0] || {}).__meta || {};\nconst count = (arr, f) => arr.reduce((m, x) => { const k = f(x); m[k] = (m[k] || 0) + 1; return m; }, {});\nconst top = (m, n = 8, min = 2) => Object.entries(m).filter(([, c]) => c >= min).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, c]) => ({ item: k, count: c }));\nconst norm = x => String(x).toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();\nconst STOP = new Set('with that this from have their they them were been will would about into than then also more most only other such very what when where which while your these those there being does doing company companies business customer customers manual lack lacks issues issue process processes'.split(' '));\nconst painCount = {}, wordCount = {};\nrows.forEach(r => { const seen = new Set(); r.pains.forEach(p => { const k = norm(p); if (k) painCount[k] = (painCount[k] || 0) + 1; (k.match(/[a-z]{5,}/g) || []).forEach(w => { if (!STOP.has(w)) seen.add(w); }); }); seen.forEach(w => wordCount[w] = (wordCount[w] || 0) + 1); });\nconst byInd = {}; rows.forEach(r => { const k = r.industry || '(unknown)'; (byInd[k] = byInd[k] || []).push(r.overall); });\nconst avg = a => +(a.reduce((t, x) => t + x, 0) / a.length).toFixed(1);\nconst ctx = meta.ctx || {};\nreturn [{ json: { batch_summary: {\n  run_id: ctx.run_id, processed: rows.length, rows_read: ctx.rows_read, skipped_already_in_output_sheets: ctx.skipped_existing || [], duplicates_or_invalid_in_imase: ctx.duplicates_in_batch || [],\n  tier_counts: { P1: rows.filter(r => r.tier === 'P1').length, P2: rows.filter(r => r.tier === 'P2').length, P3: rows.filter(r => r.tier === 'P3').length },\n  routing_counts: { outreach_review: rows.filter(r => r.route === 'outreach').length, research_queue: rows.filter(r => r.route === 'research_queue').length },\n  ai_failures: rows.filter(r => r.failed).map(r => r.company), queue_reason_counts: count(rows.flatMap(r => r.reasons), x => x),\n  ranking: rows.map((r, i) => ({ rank: i + 1, company: r.company, tier: r.tier, overall: r.overall, icp: r.icp, bant: r.bant, route: r.route })),\n  common_pain_points: top(painCount), recurring_pain_themes: top(wordCount, 10),\n  avg_priority_by_industry: Object.fromEntries(Object.entries(byInd).map(([k, v]) => [k, avg(v)])),\n  recurring_pitch_angles: top(count(rows.map(r => norm(r.angle)).filter(Boolean), x => x)), recurring_solutions: top(count(rows.map(r => norm(r.solution)).filter(Boolean), x => x)),\n  research_status_counts: count(rows, r => r.research_status), evidence_confidence_counts: count(rows, r => r.evidence_confidence),\n  prospect_keys: rows.map(r => r.key),\n  warnings: meta.warnings || ctx.warnings || [],\n  outreach_allowed_all_false: true,\n  note: 'Insights are computed deterministically from this batch. Counts of 1 are omitted from common_pain_points.' } } }];\n"
+      },
+      "id": "5988eb1e-22dd-4d95-bb61-25ba13336619",
+      "name": "Batch Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        640
+      ],
+      "notesInFlow": true,
+      "notes": "Open this node's output for P1/P2/P3 counts, ranking, pain points, warnings."
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Run GrowthOS": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Sheets API: Research Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets API: Research Queue": {
+      "main": [
+        [
+          {
+            "node": "Sheets API: Outreach Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets API: Outreach Review": {
+      "main": [
+        [
+          {
+            "node": "Read Imase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Imase": {
+      "main": [
+        [
+          {
+            "node": "Prepare Prospects",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Prospects": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Prospects",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Prospects": {
+      "main": [
+        [
+          {
+            "node": "Rank & Route",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Research Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Research Query": {
+      "main": [
+        [
+          {
+            "node": "Research Enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Research Enabled?": {
+      "main": [
+        [
+          {
+            "node": "Web Search (DuckDuckGo)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Web Search (DuckDuckGo)": {
+      "main": [
+        [
+          {
+            "node": "Build Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Prompt": {
+      "main": [
+        [
+          {
+            "node": "Qwen (Ollama)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qwen (Ollama)": {
+      "main": [
+        [
+          {
+            "node": "Parse & Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Score": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Prospects",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rank & Route": {
+      "main": [
+        [
+          {
+            "node": "To Outreach Review?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Batch Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "To Outreach Review?": {
+      "main": [
+        [
+          {
+            "node": "Clean Outreach Rows",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Clean Queue Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean Outreach Rows": {
+      "main": [
+        [
+          {
+            "node": "Append: Outreach Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean Queue Rows": {
+      "main": [
+        [
+          {
+            "node": "Append: Research Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "nodeGroups": [],
+  "tags": []
+}

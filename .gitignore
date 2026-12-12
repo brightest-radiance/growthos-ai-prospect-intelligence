@@ -1,0 +1,12 @@
+
+.env
+.env.*
+client_secret*.json
+credentials.json
+token.json
+*.csv
+*.xlsx
+*.sqlite
+*.db
+.n8n/
+execution-data/
