@@ -1,27 +1,26 @@
 # GrowthOS — AI-Powered B2B Prospect Intelligence
 
-**An n8n workflow that uses a local language model to analyse, qualify, prioritise and route B2B prospects.**
+**An n8n workflow that combines public web search, a locally hosted language model, deterministic scoring and Google Sheets routing to support early-stage B2B prospect research.**
 
-GrowthOS combines LLM-based analysis with deterministic JavaScript scoring and Google Sheets workflow automation. Its purpose is to reduce the manual effort involved in reviewing potential customers and preparing evidence-aware next steps for a sales or growth team.
-
-> **Project status: Working MVP / active development.** The workflow has been imported into a local n8n instance and a single-prospect integration run successfully wrote a record to the Research Queue. Public search availability and full-batch behaviour still require further testing. This is not a production-ready CRM or autonomous outreach platform.
+> **Project status: prototype / active development.** GrowthOS has completed local n8n integration runs using Google Sheets and Qwen 3.5 9B through Ollama. The previous DuckDuckGo research integration was blocked by a human-verification challenge. Tavily has now been integrated in the workflow files, but the Tavily request and a complete end-to-end batch still need to be tested in the user's n8n instance. This is not a production CRM, verified lead database or autonomous outreach system.
 
 ## The problem
 
-Sales and growth teams often spend time reviewing prospect spreadsheets, researching companies, identifying potential pain points and buying signals, evaluating ICP fit, assessing BANT, and deciding which prospects to approach first.
+Sales and growth teams spend time reviewing prospect lists, researching companies, identifying possible pain points and buying signals, assessing ideal-customer fit, evaluating BANT and deciding which prospects deserve further attention.
 
-GrowthOS automates parts of this initial analysis so a human can focus attention on the most promising or uncertain opportunities.
+GrowthOS automates parts of this initial review so a person can focus on the strongest or least-understood opportunities.
 
-## What it does
+## What GrowthOS does
 
-1. **Reads prospect data** from the `Imase` tab in Google Sheets. The input tab is read-only.
-2. **Normalises prospect records** and checks required fields, duplicate company names and previously processed prospects.
-3. **Attempts public search** using a company-and-country query through DuckDuckGo's HTML endpoint.
-4. **Analyses each prospect** using Qwen 3.5 9B running locally through Ollama. The prompt asks for a company overview, pain points, hypotheses, buying signals, possible solutions, missing information, BANT indicators and a suggested next action.
-5. **Parses and checks the model response**, including a company/prospect-key consistency check and basic evidence-traceability checks.
-6. **Calculates deterministic scores** in JavaScript rather than accepting free-form numerical scores from the LLM.
-7. **Ranks the processed batch** by weighted priority and routes each prospect into one of two output tabs.
-8. **Produces a batch summary** with priority tiers, routing counts, rankings and recurring themes.
+1. Reads prospect rows from the `Imase` Google Sheets tab. The source tab is read-only to the workflow.
+2. Normalises input fields, checks required information, detects duplicate company names and skips companies already present in either output tab when `reprocess_existing` is `false`.
+3. Builds a company-and-country research query, adding the supplied website domain when available.
+4. Calls the Tavily Search API and keeps up to five company-matched search results. The workflow uses result titles, URLs, content snippets and available publication dates.
+5. Sends supplied prospect data and the research snippets to Qwen 3.5 9B running locally through Ollama.
+6. Parses the model's structured JSON response and checks that its prospect key and company name match the original record. It also checks whether cited search evidence overlaps with the selected result snippet.
+7. Calculates ICP and BANT scores in JavaScript rather than accepting free-form numerical scores from the LLM.
+8. Ranks the batch and routes each prospect to `Research Queue` or `Outreach Review`.
+9. Produces a batch summary with routing totals, priority tiers, rankings and recurring queue reasons.
 
 ## Architecture
 
@@ -38,7 +37,8 @@ Google Sheets — Imase (read-only)
        Build Research Query
              |
              v
-    DuckDuckGo HTML search attempt
+       Tavily Search API
+  (up to five company-matched snippets)
              |
              v
        Build Qwen prompt
@@ -50,10 +50,7 @@ Google Sheets — Imase (read-only)
      Parse response & score
              |
              v
-     Collect full batch results
-             |
-             v
-       Rank & route prospects
+     Rank & route prospects
             / \
            /   \
           v     v
@@ -65,14 +62,14 @@ Google Sheets — Imase (read-only)
 
 ## Technology
 
-| Technology | Role in this project |
+| Technology | Role |
 |---|---|
-| n8n 2.x | Workflow orchestration, loops, routing and integrations |
+| n8n 2.x | Workflow orchestration, loops, API calls, conditions and routing |
+| Tavily Search API | Company research search results and content snippets |
 | Ollama | Runs the language model locally and exposes an HTTP API |
-| Qwen 3.5 9B | Interprets prospect information and returns structured analysis |
-| JavaScript | Input mapping, validation, scoring, ranking and routing |
-| Google Sheets | Prospect input and output queues |
-| DuckDuckGo HTML search | Experimental, keyless public-search attempt |
+| Qwen 3.5 9B | Interprets supplied data and search snippets and returns structured analysis |
+| JavaScript | Input mapping, validation, evidence checks, scoring, ranking and routing |
+| Google Sheets | Prospect input and review queues |
 
 ## Qualification methodology
 
@@ -92,7 +89,7 @@ Google Sheets — Imase (read-only)
 - Need: 25
 - Timeline: 25
 
-BANT statuses are represented as confirmed, inferred or unknown. Evidence and keyword checks are implemented as practical heuristics; they are not a substitute for human verification.
+BANT statuses are represented as `confirmed`, `inferred` or `unknown`. Evidence and keyword checks are practical heuristics, not proof of a prospect's budget, purchasing authority or intent. A job title alone does not confirm purchasing authority.
 
 ### Overall Priority Score
 
@@ -106,78 +103,96 @@ Priority tiers:
 - **P2:** 60–79
 - **P3:** below 60
 
-The configured Outreach Review gates also require a minimum ICP score, a minimum overall priority score, successful research, a relevant signal and no unresolved contradictions. Synthetic records and records with missing required fields are routed to the Research Queue.
+The configured `Outreach Review` gates require all applicable conditions, including:
+
+- ICP score of at least 70.
+- Overall priority score of at least 60.
+- Required input fields, including a job title.
+- Successful research with relevant search-result evidence.
+- A relevant problem or buying signal.
+- No unresolved disqualifying contradictions.
+- No synthetic/demo data.
+
+The thresholds are configurable in the `Config` node. They should not be lowered merely to make the `Outreach Review` tab non-empty.
 
 ## Google Sheets tabs
 
-The workflow expects one spreadsheet named/configured by the user, with these tabs:
+- **`Imase`:** source prospect records. The original sheet headers are mapped into internal fields, including `Contact Name`, `Job Title`, `Research Evidence`, `Website` and `Evidence Status`. A person's name and job title remain separate fields.
+- **`Research Queue`:** records that need more research, are missing required information, are synthetic/demo records, fail score thresholds or have unavailable/insufficient evidence.
+- **`Outreach Review`:** records that pass the configured review-eligibility gates. This is a human review queue, not permission to contact the prospect.
 
-- **Imase:** source prospect records. Its original headers are preserved and the workflow maps the user's actual headers, including `Job Title`, `Research Evidence` and `Evidence Status`.
-- **Research Queue:** prospects requiring additional research, missing information or not meeting the current review gates.
-- **Outreach Review:** prospects that pass the configured eligibility gates, with analysis and a draft for a person to review.
+`outreach_allowed` remains `false` and human approval remains pending. No email or LinkedIn sending node is included.
 
-The current workflow recognises `verified_facts` as an alias for its `search_result_evidence` output field. In the current DuckDuckGo implementation, these are **search-result snippets, not independently verified facts**. The column name should ideally be renamed to `search_result_evidence` in the spreadsheet for clarity; the workflow can also map the legacy header.
+## Research and evidence limitations
 
-## Safety and data-quality controls
-
-- The `Imase` source tab is read-only.
-- Synthetic/sample records are routed to Research Queue.
-- Missing required fields are flagged.
-- AI responses are parsed and checked before scoring.
-- The workflow checks that the AI response refers to the same company and prospect key.
-- Scores are calculated by deterministic JavaScript rules.
-- Search snippets are distinguished from verified source-page facts.
-- `outreach_allowed` is hard-coded to `false`.
-- No email-sending node is included. Outreach drafts require human review.
+- Tavily returns search-result extracts. GrowthOS does **not** independently fetch and verify every underlying source page.
+- Search-result snippets can be incomplete, stale, ambiguous or about a similarly named company. The workflow applies a company-name relevance check, but this is not perfect entity resolution.
+- Available `published_date` values are source metadata. A publication date alone is not proof of a buying timeline.
+- The LLM can still misinterpret snippets. BANT and pain hypotheses require human review.
+- Tavily free-tier quotas, request limits and product terms can change. Check the provider dashboard and documentation for current limits.
+- Google Sheets is used as a lightweight spreadsheet store; there is no HubSpot, Salesforce or other CRM integration.
+- The workflow does not send emails, LinkedIn messages or other outbound communications.
 
 ## Setup
 
 ### Requirements
 
-- n8n 2.x
-- Ollama installed and running
-- Qwen 3.5 9B downloaded in Ollama
-- A Google account and a Google Sheets spreadsheet
-- A Google Sheets OAuth2 credential configured in n8n
+- n8n 2.x with HTTP Request, Code, IF, Loop Over Items and Google Sheets nodes available.
+- Ollama installed and running.
+- The `qwen3.5:9b` model downloaded in Ollama.
+- A Google Sheets spreadsheet with `Imase`, `Research Queue` and `Outreach Review` tabs.
+- A Google Sheets OAuth2 credential configured in n8n.
+- A Tavily API account and API key.
 
 ### Import and configure
 
-1. Import `GrowthOS_workflow.json` into n8n.
-2. Open the **Config** node and enter your own Google Sheets spreadsheet ID.
-3. Select your own Google Sheets OAuth2 credential in the five marked Google Sheets / Sheets API nodes.
-4. Ensure Ollama is running and the `qwen3.5:9b` model is available.
-5. Review the ICP, offer description, sender name and routing thresholds in **Config**.
-6. Start with `max_prospects: 1` for a smoke test. Set `max_prospects: 0` to process all eligible rows.
-7. Keep `reprocess_existing: false` to skip companies already present in either output tab. Remove test output rows deliberately before re-running those test companies.
+1. Import `GrowthOS_workflow_personal_tavily.json` for the existing personal spreadsheet, or import `GrowthOS_workflow_public.json` as a sanitised template.
+2. In the `Config` node, confirm the spreadsheet ID, tab names, offer description, sender name, ICP and routing thresholds.
+3. In the five Google Sheets / Sheets API nodes, select the Google Sheets OAuth2 credential available in your n8n instance if it is not already linked.
+4. Open **`Web Search (Tavily)`**. Set `Authentication` to **Generic Credential Type**, `Generic Auth Type` to **Bearer Auth**, and select the saved credential named **`Tavily API – GrowthOS`**. The credential's token field should contain the raw API key; n8n adds the `Bearer` prefix. Do not paste the key into node parameters or workflow JSON.
+5. Ensure Ollama is running and the `qwen3.5:9b` model is available at the URL configured in `Config`. If n8n runs inside a container, `127.0.0.1` may refer to the container rather than the host machine; adjust the Ollama URL to a reachable host address.
+6. Start with `max_prospects: 1` and test a prospect that is not already in either output sheet. Check that Tavily returns HTTP 200 and a `results` array, then confirm the Build Prompt node shows `research.status: "ok"` and relevant source URLs.
+7. After the single-prospect test is successful, set `max_prospects: 0` to process all input rows.
+8. Keep `reprocess_existing: false` to avoid duplicate company rows. To rerun a company already present in an output tab, remove its previous output row deliberately or enable reprocessing with care.
 
-The public workflow export must contain a placeholder spreadsheet ID and no personal credential references. Each user must configure their own credentials after import.
+The personal workflow file preserves the current spreadsheet ID and existing Google Sheets credential references. It intentionally does not embed a Tavily credential ID, because credential IDs belong to a specific n8n instance. Select the saved Tavily credential in the node after importing. The public workflow contains a placeholder spreadsheet ID and no personal credential references.
 
-## Testing and known limitations
+## Latest test status
 
-- A single-prospect local integration run successfully wrote a CloudCove demonstration record to Research Queue after the Imase header mappings were corrected.
-- The CloudCove record is synthetic and should remain in Research Queue; it is not a real customer or verified company.
-- During the test, the DuckDuckGo HTML endpoint returned **HTTP 202**, so the workflow marked research unavailable and routed the prospect to Research Queue. The search endpoint may block automated requests or return inconsistent HTML.
-- Search results are snippets only. The current workflow does not fetch and independently verify the underlying source pages.
-- BANT and evidence classification use LLM output plus JavaScript keyword/traceability heuristics. They require human review.
-- A complete multi-prospect batch run, repeated-run deduplication under varied data, and reliable public research have not yet been established as production-grade.
-- Google Sheets is used as a lightweight spreadsheet-based prospect store; no live HubSpot, Salesforce or other CRM integration is included.
-- The workflow does not send emails or LinkedIn messages.
+The latest full run before replacing DuckDuckGo with Tavily processed 15 input rows:
 
-## Repository files
+| Metric | Result |
+|---|---:|
+| Processed | 15 |
+| AI failures | 0 |
+| P1 / P2 / P3 | 0 / 2 / 13 |
+| Research Queue | 15 |
+| Outreach Review | 0 |
+| Research unavailable | 15 |
 
-- `GrowthOS_workflow.json` — sanitised n8n workflow export.
-- `README.md` — project overview, architecture, setup and limitations.
-- `growthos_logic_test.js` — static and mocked logic tests supplied with the workflow.
+That run used the DuckDuckGo HTML endpoint. It returned HTTP 202 with a bot-verification challenge rather than search results, so every prospect was routed to `Research Queue`. Tavily has been added to the workflow files, but a successful Tavily response and post-switch routing run have **not yet been verified**. Do not describe Tavily research as working until that test succeeds.
+
+An empty `Outreach Review` tab is expected when no record passes every configured gate. A high ICP or overall score alone is not enough when research is unavailable or the required evidence is missing.
+
+## Repository files and security
+
+- `GrowthOS_workflow_public.json` — sanitised workflow export for GitHub.
+- `README.md` — project overview, architecture, setup and current test status.
+- `GrowthOS_logic_test.js` — local static / mocked logic tests, if included in the repository.
+- `GrowthOS_workflow_personal_tavily.json` — personal workflow export; **keep private and do not commit to GitHub**.
+
+Never commit API keys, credential exports, personal spreadsheet IDs, OAuth client secrets, tokens, private prospect rows or execution data. Store Tavily and Google credentials in n8n's credential manager. Before pushing, review `git status` and stage only the public workflow, README and intended test files.
 
 ## Future improvements
 
-- Replace the experimental HTML search endpoint with a more reliable, permitted research provider.
-- Retrieve and inspect source pages, preserving claim-to-source evidence.
-- Improve company identity and duplicate matching using company domain plus country.
-- Test larger batches and add stronger retry, error recovery and run-level reporting.
-- Add a genuine CRM integration and feedback loop from sales outcomes.
+- Add controlled source-page fetching for high-priority evidence, with source URLs and claim-level provenance.
+- Improve company entity resolution using domains, country and alternate brand names.
+- Add caching and careful handling of provider rate limits / quota errors.
+- Expand repeatable mocked tests for Tavily response parsing, source matching, error paths and routing.
+- Test larger batches and repeated-run deduplication.
+- Add a genuine CRM integration and a feedback loop from sales outcomes.
 - Add campaign experimentation and funnel-performance analytics.
 
 ---
 
-Built as a practical project exploring AI-native growth operations, local LLM integration and workflow automation.
+Built as a practical project exploring AI-assisted prospect research, local LLM integration and workflow automation.
